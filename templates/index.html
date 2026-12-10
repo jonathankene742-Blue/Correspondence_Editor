@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MP Response Drafter</title>
+<style>
+  :root {
+    --ink: #1b2430;
+    --muted: #5c6b7a;
+    --line: #d8dee6;
+    --paper: #f6f7f9;
+    --accent: #8a1c2b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 16px/1.55 "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+    color: var(--ink);
+    background: var(--paper);
+  }
+  header, main { max-width: 900px; margin: 0 auto; padding: 0 20px; }
+  header { padding-top: 36px; }
+  h1 {
+    font-size: 30px; margin: 0 0 8px; letter-spacing: -.01em;
+  }
+  header p { margin: 0 0 10px; color: var(--muted); max-width: 62ch; }
+  .badge {
+    display: inline-block; font: 600 12px/1 system-ui, sans-serif;
+    letter-spacing: .06em; text-transform: uppercase; color: var(--accent);
+    border: 1px solid var(--accent); border-radius: 999px; padding: 6px 10px;
+  }
+  main { padding-bottom: 60px; }
+  .card {
+    background: #fff; border: 1px solid var(--line); border-radius: 10px;
+    padding: 20px; margin-top: 20px;
+  }
+  label, h2 {
+    display: block; font: 600 13px/1.2 system-ui, sans-serif;
+    letter-spacing: .05em; text-transform: uppercase; color: var(--muted);
+    margin: 0 0 10px;
+  }
+  h2 { margin-bottom: 14px; }
+  textarea {
+    width: 100%; border: 1px solid var(--line); border-radius: 8px;
+    padding: 12px; font: 14px/1.6 ui-monospace, "SF Mono", Menlo, monospace;
+    color: var(--ink); background: #fcfcfd; resize: vertical;
+  }
+  #letter { min-height: 240px; }
+  #notes { min-height: 90px; }
+  details { margin-top: 14px; }
+  summary {
+    cursor: pointer; font: 600 13px/1.2 system-ui, sans-serif;
+    letter-spacing: .05em; text-transform: uppercase; color: var(--muted);
+    margin-bottom: 10px;
+  }
+  .actions { display: flex; align-items: center; gap: 14px; margin-top: 16px; flex-wrap: wrap; }
+  button {
+    font: 600 15px/1 system-ui, sans-serif; color: #fff; background: var(--accent);
+    border: 0; border-radius: 8px; padding: 12px 20px; cursor: pointer;
+  }
+  button[disabled] { opacity: .55; cursor: default; }
+  #status { font: 13px/1.4 system-ui, sans-serif; color: var(--muted); }
+  #status.error { color: var(--accent); }
+  pre {
+    margin: 0; white-space: pre-wrap; word-wrap: break-word;
+    font: 13px/1.6 ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  #log { color: var(--muted); }
+  #draft {
+    font: 15px/1.7 "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+    max-height: 70vh; overflow: auto; padding-right: 6px;
+  }
+  .result-head {
+    display: flex; align-items: baseline; justify-content: space-between;
+    gap: 16px; margin-bottom: 14px; flex-wrap: wrap;
+  }
+  .result-head h2 { margin: 0; }
+  a { color: var(--accent); font: 600 13px/1 system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<header>
+  <h1>MP Response Drafter</h1>
+  <p>Paste a constituent letter. The tool analyses it, researches the topic on the web,
+     and drafts a reply in the MP's voice for office staff to review.</p>
+  <span class="badge">Draft only — never sent · {{ model }}</span>
+</header>
+
+<main>
+  <section class="card">
+    <label for="letter">Constituent letter</label>
+    <textarea id="letter" spellcheck="false">{{ sample }}</textarea>
+
+    <details>
+      <summary>Office position notes (optional)</summary>
+      <textarea id="notes" spellcheck="false" placeholder="Authoritative notes from the MP's office, e.g. stated positions or how to answer a specific question."></textarea>
+    </details>
+
+    <div class="actions">
+      <button id="run" type="button">Draft reply</button>
+      <span id="status"></span>
+    </div>
+  </section>
+
+  <section class="card" id="progress-card" hidden>
+    <h2>Progress</h2>
+    <pre id="log"></pre>
+  </section>
+
+  <section class="card" id="result-card" hidden>
+    <div class="result-head">
+      <h2>Draft reply</h2>
+      <a id="download" href="#" download>Download .md</a>
+    </div>
+    <pre id="draft"></pre>
+  </section>
+</main>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const runBtn = $("run");
+  const statusEl = $("status");
+  let poll = null;
+
+  function setStatus(text, isError = false) {
+    statusEl.textContent = text;
+    statusEl.classList.toggle("error", isError);
+  }
+
+  async function startDraft() {
+    clearInterval(poll);
+    $("result-card").hidden = true;
+    $("progress-card").hidden = false;
+    $("log").textContent = "";
+    runBtn.disabled = true;
+    setStatus("Starting…");
+
+    const res = await fetch("/api/draft", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ letter: $("letter").value, notes: $("notes").value }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      runBtn.disabled = false;
+      $("progress-card").hidden = true;
+      setStatus(data.error || "Could not start the draft.", true);
+      return;
+    }
+    poll = setInterval(() => checkJob(data.id), 2000);
+    checkJob(data.id);
+  }
+
+  async function checkJob(id) {
+    const res = await fetch("/api/job/" + id);
+    const job = await res.json();
+    $("log").textContent = (job.log || []).join("\n");
+
+    if (job.status === "running") {
+      setStatus("Working… this takes a minute or two.");
+      return;
+    }
+    clearInterval(poll);
+    runBtn.disabled = false;
+
+    if (job.status === "error") {
+      setStatus(job.error || "The draft failed.", true);
+      return;
+    }
+    $("draft").textContent = job.draft || "";
+    $("download").href = "/api/job/" + id + "/download";
+    $("result-card").hidden = false;
+    setStatus("Draft ready for staff review.");
+    $("result-card").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  runBtn.addEventListener("click", startDraft);
+</script>
+</body>
+</html>
